@@ -1,0 +1,33 @@
+---
+name: gemini-acp
+description: Use when the user requests Neon or Hydrogen agents, including "neon ajanı yolla" and "2 tane Gemini 4 Neon'la çalış", or continues a task with those workers already assigned. Run Gemini 4 via Antigravity ACP. Exclude unrelated uses such as Neon databases.
+---
+
+Neon and Hydrogen are external model selections. Call scripts/ask.py directly, never spawn_agent with a matching nickname. If ACP fails, report it and do not substitute a Codex agent. Confirm the requested model ID, ACP session ID, zero exit code and completed reply before reporting success.
+
+For code review, inspect relevant diffs locally and send only the authorized excerpts via UTF-8 stdin without --workspace. Ask for findings with file names, line numbers and evidence. Keep the project unchanged.
+
+Codex owns planning, integration, verification and communication. A single request to work with Gemini agents authorizes their coordination through completion of that task. Honor the requested model and worker count. For two Neon workers, open two distinct Neon ACP sessions alongside Codex. Default to Neon High for an unspecified Gemini worker.
+
+Assign work, read each result, and send follow-ups as needed without waiting for the user to repeat the delegation request. Resume the same worker for clarification, missing tests, or fixes. Use the workers' findings to guide integration and verification, and keep the user informed of meaningful progress or blockers. Do not exceed the requested worker count. Stop delegating when the task is complete or the user cancels or changes the assignment. An unrelated new task needs its own delegation request.
+
+For implementation requests, inspect project instructions and baseline changes first. Give each worker a concrete objective, exclusive file ownership, interfaces, constraints and acceptance tests. Use the smallest authorized workspace. Gemini can read project data and edit directly under accept-edits. Scope instructions are not filesystem isolation. Exclude secrets and private material outside the task. Use a clean scoped copy when isolation is needed.
+
+Run the installed helper with PowerShell, replacing the sample paths and tasks.
+
+```powershell
+$ask = "$HOME\.codex\skills\gemini-acp\scripts\ask.py"
+python $ask neon --workspace (Get-Location).Path --allow-command 'python check.py' 'Implement double in demo.py only. Run python check.py.'
+python $ask hydrogen 'Review this algorithm for edge cases ...'
+python $ask hydrogen --resume '<session-id from stderr>' 'Expand on your second finding using the previous context.'
+```
+
+Without --workspace the helper uses a temporary directory for advice and declines permission requests. Save the model, effort, workspace and session ID from each assignment in your working context. For follow-ups, use --resume with the ID from that assignment, the same model and effort, and the same workspace option. Pass a new task and only the commands authorized for that turn. Resume completed turns one at a time within the same assignment. If the session cannot be resumed, report it and start a fresh session with a concise handoff when useful.
+
+Optional --effort low|medium|high|xhigh and --timeout seconds (default 1200). Pipe UTF-8 text on stdin for multiline tasks.
+
+Only preauthorize reviewed, task-specific commands in trusted projects. Repeat --allow-command per exact command. It approves a matching ACP request once. Existing agy settings can permit actions without prompting. Never bypass permission checks. Run sensitive or uncertain tests locally after review.
+
+Start independent workers concurrently in separate processes and continue your own disjoint work. Avoid shared generated outputs. Serialize overlapping changes. Stderr streams the model, session ID, workspace tool statuses, permission decisions and final stop reason. Stdout contains the completed reply. Use the tool statuses for progress and the actual diff and test output for verification. After a denial, timeout or empty response, inspect partial edits before deciding whether to retry with a narrower task or finish locally. Never blindly replay edits.
+
+Check actual diffs including new files against the baseline, preserve user changes, integrate and independently run relevant tests. Report results, material worker failures and remaining limitations concisely in the user's language.
