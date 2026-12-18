@@ -77,7 +77,8 @@ def run(root, args, task):
         else:
             s = rpc(2, "session/new", cwd=str(root), mcpServers=[])
             sid = s["sessionId"]
-        model = f"gemini-4-{args.model}-{args.effort}"
+        model_prefix = "gemini-helium" if args.model == "helium" else f"gemini-4-{args.model}"
+        model = f"{model_prefix}-{args.effort}"
         models = (s or {}).get("models", {}).get("availableModels")
         if models is not None and model not in [x["modelId"] for x in models]:
             raise SystemExit("Unavailable: "+model)
@@ -114,12 +115,12 @@ def run(root, args, task):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
-    parser.add_argument("model", choices=["neon", "hydrogen"])
+    parser.add_argument("model", choices=["neon", "hydrogen", "helium"])
     parser.add_argument("task", nargs="?")
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--resume", metavar="SESSION_ID", help="Send a follow-up to a completed ACP session.")
     parser.add_argument("--allow-command", action="append", default=[])
-    parser.add_argument("--effort", choices=["low","medium","high","xhigh"], default="high")
+    parser.add_argument("--effort", choices=["medium"], default="medium")
     parser.add_argument("--timeout", type=int, default=1200)
     args = parser.parse_intermixed_args()
     task = args.task if args.task is not None else sys.stdin.buffer.read().decode("utf-8-sig")
