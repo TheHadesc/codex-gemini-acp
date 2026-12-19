@@ -79,7 +79,6 @@ def run(root, args, task):
             sid = s["sessionId"]
         model_prefix = {
             "neon": "gemini-4-neon",
-            "hydrogen": "gemini-4-hydrogen",
             "helium": "gemini-helium",
             "sonnet": "claude-sonnet-5-5",
             "opus": "claude-opus-5-5",
@@ -121,7 +120,7 @@ def run(root, args, task):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
-    parser.add_argument("model", choices=["neon", "hydrogen", "helium", "sonnet", "opus"])
+    parser.add_argument("model", choices=["neon", "helium", "sonnet", "opus"])
     parser.add_argument("task", nargs="?")
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--resume", metavar="SESSION_ID", help="Send a follow-up to a completed ACP session.")
