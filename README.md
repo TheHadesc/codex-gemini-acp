@@ -6,6 +6,7 @@ Use Gemini 4 Neon, Gemini Helium, Claude Sonnet 5.5 and Claude Opus 5.5 as exter
 
 - Windows with PowerShell and Python 3.8 or newer.
 - Antigravity CLI installed at the default Windows path, `%LOCALAPPDATA%\agy\bin\agy.exe`, with a signed-in account that has access to the requested model.
+- For the MCP server, Python 3.11 or newer and [uv](https://docs.astral.sh/uv/) for the MCP SDK dependency.
 
 ## Install the skill
 
@@ -17,9 +18,40 @@ New-Item -ItemType Directory -Force $skills | Out-Null
 Copy-Item -LiteralPath .\gemini-acp -Destination $skills -Recurse
 ```
 
+## Register the local MCP server
+
+From this checkout, install the locked dependencies and register the server.
+
+```powershell
+uv sync --locked
+$server = Join-Path $HOME '.codex\skills\gemini-acp\scripts\server.py'
+$python = Join-Path (Get-Location) '.venv\Scripts\python.exe'
+codex mcp add antigravity-agents -- $python $server
+```
+
+Keep the checkout because it contains the MCP runtime. The server is optional so a server failure does not block Codex startup. The skill also supports the direct CLI if MCP tools are unavailable.
+
+### MCP tools
+
+| Tool | Purpose |
+| --- | --- |
+| start_agent | Launch a Medium worker with a task, optional workspace and dependencies |
+| send_message | Queue a follow-up, request native steering, or interrupt and redirect |
+| wait_any | Await events with a cursor, including completion and failure |
+| list_agents / get_agent | Read current worker status and checkpointed reports |
+| cancel_agent / continue_agent | Cancel work or resume queued work after partial edits are reviewed |
+| accept_result | Verify completion and release file ownership or unlock dependencies |
+| assign_task | Reuse a worker for a new scope |
+| agent_history / agent_stats | Read local event history and measured worker statistics |
+| quota / recover_agent | Check shared account quota or recover a worker from a previous report |
+
+The manager keeps workers and buffered events for its MCP process. Reports and event history are stored locally under `~/.codex/gemini-acp/runs/<run-id>`. Completion is delivered through an event-driven wait call within an active Codex turn. A stopped chat cannot be independently awakened by this server.
+
+Live steering is capability-gated. Antigravity ACP 1.6.1 does not implement the steering extension, so instructions sent in steer mode are queued on that version. Interrupt mode uses ACP cancellation and the same session for the revised instruction. Writing tasks pause for review of partial changes before continuing.
+
 Add the following to your user-level `~/.codex/AGENTS.md` so plain-language requests select the right agent in new chats.
 
-> When I ask to work with a Neon, Helium, Claude Sonnet 5.5 or Claude Opus 5.5 agent, use $gemini-acp at ~/.codex/skills/gemini-acp/SKILL.md. Run the requested model through Antigravity ACP at Medium effort. Keep coordinating the requested workers until the task is complete. Handle follow-ups and verification without asking me to name the workers again. If ACP is unavailable, report the failure without substituting a native Codex agent.
+> When I ask to work with a Neon, Helium, Claude Sonnet 5.5 or Claude Opus 5.5 agent, use $gemini-acp at ~/.codex/skills/gemini-acp/SKILL.md. Run the requested model through the antigravity-agents MCP or its ACP CLI fallback at Medium effort. Keep coordinating the requested workers until the task is complete. Handle follow-ups and verification without asking me to name the workers again. If ACP is unavailable, report the failure without substituting a native Codex agent.
 
 ## Try it
 
@@ -72,3 +104,5 @@ The client uses a temporary directory for advice. For direct edits, pass `--work
 See [the skill](gemini-acp/SKILL.md) for delegation, parallel work, and follow-up details.
 
 Run `python tests/smoke.py` from the checkout to test quota, review, cancellation, report-based recovery and JSON reports against real ACP sessions. It uses the signed-in Antigravity account.
+
+Run `uv run --locked python tests/mcp_smoke.py` to exercise the MCP tool catalog, events, message queue, interruption, dependencies, ownership, statistics and session recovery across server restarts.
