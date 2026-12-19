@@ -54,10 +54,21 @@ From another terminal, create the cancellation file to request ACP cancellation.
 
 The JSON report contains the actual model and session ID, stop reason, timing, reply, tool statuses and permission decisions. For workspace tasks, it also collects the worker's findings or file changes, tests and blockers in `worker_summary` when its reply is valid. The original reply remains available if parsing fails. Keep reports local because they may contain task details.
 
+## Quota and recovery
+
+```powershell
+python $ask --usage
+python $ask neon --recover '<previous-report.json>' --report '<new-report.json>' 'Continue the unfinished work after checking the current files.'
+```
+
+The quota command returns the remaining weekly and five-hour percentages and reset times for the shared Gemini and Claude groups. Codex checks them before and after a batch of worker assignments. The figures are account-wide and cannot identify individual worker usage.
+
+The result report is checkpointed while the turn is running, including the session and process IDs. Timeouts request cancellation before terminating the ACP process. Recovery checks that an interrupted process is no longer running and restores the session and review/workspace mode from the report. Supply a new instruction and new report path. Check partial edits before continuing. Command approvals must be supplied again.
+
 For parallel edits, Codex creates and attaches separate Git worktrees, verifies the diffs and integrates them into the original checkout. See the skill for handling uncommitted changes and cleanup.
 
 The client uses a temporary directory for advice. For direct edits, pass `--workspace` and scope the task to the relevant files. Pass `--allow-command` once per reviewed command. Workspace scope and instructions do not provide OS-level isolation. Prompts and any project context read by the worker are processed by Antigravity.
 
 See [the skill](gemini-acp/SKILL.md) for delegation, parallel work, and follow-up details.
 
-Run `python tests/smoke.py` from the checkout to test review, cancellation, resume and JSON reports against real ACP sessions. It uses the signed-in Antigravity account.
+Run `python tests/smoke.py` from the checkout to test quota, review, cancellation, report-based recovery and JSON reports against real ACP sessions. It uses the signed-in Antigravity account.

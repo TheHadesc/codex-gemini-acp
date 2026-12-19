@@ -19,6 +19,12 @@ def run(*args):
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
+    quotas = subprocess.run([sys.executable, str(ASK), "--usage"],
+                            capture_output=True, encoding="utf-8", check=True)
+    groups = json.loads(quotas.stdout)["groups"]
+    assert groups and all(group["buckets"] for group in groups)
+    assert all({"weekly", "5h"} <= {bucket["window"] for bucket in group["buckets"]}
+               for group in groups)
     snapshot = root / "snapshot"
     snapshot.mkdir()
     source = snapshot / "calc.py"
@@ -51,10 +57,10 @@ with tempfile.TemporaryDirectory() as directory:
     assert data["cancellation_requested"]
 
     report = root / "resume.json"
-    result = run("neon", "--resume", session, "--report", str(report),
+    result = run("neon", "--recover", str(root / "cancel.json"), "--report", str(report),
                  "Ignore the essay. Reply only STEERED.")
     assert result.returncode == 0, result.stderr
     data = json.loads(report.read_text(encoding="utf-8"))
     assert data["session_id"] == session and data["reply"].strip() == "STEERED", data
 
-print("Review, cancellation, resume and JSON reports passed.")
+print("Quota, review, cancellation, report recovery and JSON reports passed.")

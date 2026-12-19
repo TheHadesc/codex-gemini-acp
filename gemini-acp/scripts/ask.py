@@ -1,4 +1,5 @@
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,56 @@ import sys
 import tempfile
 import threading
 import time
+
+
+MODELS = {
+    "neon": "gemini-4-neon",
+    "helium": "gemini-helium",
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5",
+}
+
+
+def usage():
+    exe = Path(os.environ["LOCALAPPDATA"]) / "agy/bin/agy.exe"
+    result = subprocess.run([exe, "usage", "--json"], capture_output=True,
+                            encoding="utf-8", timeout=30, check=True)
+    data = json.loads(result.stdout)
+    if data["status"] != "SUCCESS":
+        raise ValueError("Antigravity usage request failed")
+    groups = data["command"]["data"]["groups"]
+    if not groups:
+        raise ValueError("Antigravity returned no quota groups")
+    return {"groups": [{"name": group["name"], "buckets": [
+        {"window": bucket["window"], "remaining_percent": round(bucket["remaining_fraction"] * 100, 2),
+         "reset_time": bucket["reset_time"]} for bucket in group["buckets"]]} for group in groups]}
+
+
+def recover(args):
+    data = json.loads(args.recover.read_text(encoding="utf-8"))
+    if (data.get("model") != MODELS[args.model] + "-medium"
+            or not isinstance(data.get("session_id"), str) or not data["session_id"]):
+        raise ValueError("Recovery report has no matching ACP model/session.")
+    if data.get("phase") != "finished":
+        for key in ("client_pid", "agent_pid"):
+            pid = data.get(key)
+            if type(pid) is not int or pid < 1:
+                raise ValueError("Recovery report has no valid process ID.")
+            result = subprocess.run(["tasklist.exe", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                    capture_output=True, text=True, check=True, timeout=10)
+            if any(len(row) > 1 and row[1] == str(pid) for row in csv.reader(result.stdout.splitlines())):
+                raise ValueError(f"Old process {pid} is still running. Verify exit before recovery.")
+    args.resume = data["session_id"]
+    if data["workspace_mode"]:
+        previous = Path(data["workspace"]).resolve(strict=True)
+        if args.workspace and args.workspace.resolve(strict=True) != previous:
+            raise ValueError("Recovery workspace does not match original workspace.")
+        args.workspace = previous
+    elif args.workspace:
+        raise ValueError("Cannot change a text-only recovery into a workspace task.")
+    if args.review and not data["review"]:
+        raise ValueError("Recovery review mode does not match original mode.")
+    args.review = data["review"]
 
 
 def permission(params, root, allowed):
@@ -30,17 +81,52 @@ def permission(params, root, allowed):
 
 def run(root, args, task):
     exe = Path(os.environ["LOCALAPPDATA"]) / "agy/bin/agy.exe"
-    p = subprocess.Popen([exe, "acp"], cwd=root, stdin=-1, stdout=-1, stderr=subprocess.DEVNULL)
-    timer = threading.Timer(args.timeout, p.kill)
-    timer.start()
     chunks = []
     started = time.monotonic()
+    deadline = started + args.timeout
     allowed = set(args.allow_command)
     messages = queue.Queue()
     cancelled = False
-    report = {"model": None, "session_id": None, "workspace": str(root),
+    report = {"model": None, "session_id": args.resume, "workspace": str(root),
+              "workspace_mode": bool(args.workspace), "phase": "starting",
+              "client_pid": os.getpid(), "agent_pid": None,
               "review": args.review, "stop_reason": None, "reply": "",
               "tools": {}, "permissions": []}
+    if args.recover:
+        report["recovered_from"] = str(args.recover.resolve())
+
+    def checkpoint(initial=False):
+        if not args.report:
+            return
+        report["reply"] = "".join(chunks)
+        report["elapsed_seconds"] = round(time.monotonic() - started, 2)
+        report["cancellation_requested"] = cancelled
+        if initial:
+            with args.report.open("x", encoding="utf-8") as output:
+                json.dump(report, output, ensure_ascii=False, indent=2)
+            return
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.report.parent,
+                                         prefix=args.report.name + ".", delete=False) as output:
+            temp = Path(output.name)
+            json.dump(report, output, ensure_ascii=False, indent=2)
+        try:
+            for attempt in range(5):
+                try:
+                    os.replace(temp, args.report)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
+        finally:
+            if temp.exists():
+                temp.unlink()
+
+    checkpoint(initial=True)
+    p = subprocess.Popen([exe, "acp"], cwd=root, stdin=-1, stdout=-1, stderr=subprocess.DEVNULL)
+    report["agent_pid"] = p.pid
+    timer = threading.Timer(args.timeout + 5, p.kill)
+    timer.start()
 
     def read_messages():
         try:
@@ -59,11 +145,14 @@ def run(root, args, task):
         nonlocal cancelled
         send(id=i, method=method, params=params)
         while True:
-            if (method == "session/prompt" and args.cancel_file
-                    and args.cancel_file.exists() and not cancelled):
+            if (method == "session/prompt" and not cancelled
+                    and (time.monotonic() >= deadline or
+                         (args.cancel_file and args.cancel_file.exists()))):
                 cancelled = True
+                report["cancel_cause"] = "timeout" if time.monotonic() >= deadline else "requested"
                 send(method="session/cancel", params={"sessionId": params["sessionId"]})
                 print("Cancellation requested", file=sys.stderr, flush=True)
+                checkpoint()
             try:
                 m = messages.get(timeout=0.2)
             except queue.Empty:
@@ -80,6 +169,7 @@ def run(root, args, task):
                                                       "name": call.get("name"),
                                                       "outcome": outcome["outcome"]})
                         send(id=m["id"], result={"outcome": outcome})
+                        checkpoint()
                     else:
                         send(id=m["id"], error={"code": -32601, "message": "Unsupported"})
                 elif m["method"] == "session/update" and method == "session/prompt":
@@ -98,14 +188,19 @@ def run(root, args, task):
                             print(f"[{elapsed:.1f}s]", call_id or "",
                                   u.get("name", u.get("kind", "tool")), u.get("status", ""),
                                   file=sys.stderr, flush=True)
+                        checkpoint()
                 continue
             if m.get("id") == i:
                 if "error" in m:
                     raise SystemExit(str(m["error"])[:500])
                 return m["result"]
-        raise SystemExit("ACP closed or timed out. Check for partial edits.")
+        if time.monotonic() >= deadline:
+            report["cancel_cause"] = "timeout"
+            raise SystemExit("ACP timed out. Check for partial edits.")
+        raise SystemExit("ACP connection closed. Check for partial edits.")
 
     try:
+        checkpoint()
         initialized = rpc(1, "initialize", protocolVersion=1, clientCapabilities={})
         if args.resume:
             capabilities = initialized.get("agentCapabilities", {})
@@ -116,18 +211,13 @@ def run(root, args, task):
         else:
             s = rpc(2, "session/new", cwd=str(root), mcpServers=[])
             sid = s["sessionId"]
-        model_prefix = {
-            "neon": "gemini-4-neon",
-            "helium": "gemini-helium",
-            "sonnet": "claude-sonnet-5-5",
-            "opus": "claude-opus-5-5",
-        }[args.model]
-        model = f"{model_prefix}-{args.effort}"
+        model = f"{MODELS[args.model]}-{args.effort}"
+        report.update(model=model, session_id=sid, phase="session")
+        checkpoint()
         models = (s or {}).get("models", {}).get("availableModels")
         if models is not None and model not in [x["modelId"] for x in models]:
             raise SystemExit("Unavailable: "+model)
         rpc(3, "session/set_model", sessionId=sid, modelId=model)
-        report.update(model=model, session_id=sid)
         print(model, sid, file=sys.stderr, flush=True)
         prefix = "Answer using only this conversation. Do not use tools or files. "
         if args.review:
@@ -153,6 +243,8 @@ def run(root, args, task):
                       'files_changed (objects with path and reason), tests (objects with command and outcome), blockers')
             prefix = ("Return a single JSON object with these array fields: " + fields
                       + ". Use empty arrays when applicable. No Markdown fences. " + prefix)
+        report["phase"] = "prompt"
+        checkpoint()
         result = rpc(4, "session/prompt", sessionId=sid, prompt=[{"type":"text","text":prefix+task}])
         elapsed = time.monotonic() - started
         report["stop_reason"] = result["stopReason"]
@@ -190,25 +282,44 @@ def run(root, args, task):
             for call in report["tools"].values():
                 if call.get("status") in ("pending", "in_progress"):
                     call["status"] = "cancelled"
-        if args.report:
-            with args.report.open("x", encoding="utf-8") as output:
-                json.dump(report, output, ensure_ascii=False, indent=2)
+        report["phase"] = "finished"
+        checkpoint()
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
-    parser.add_argument("model", choices=["neon", "helium", "sonnet", "opus"])
+    parser.add_argument("model", nargs="?", choices=MODELS)
     parser.add_argument("task", nargs="?")
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--review", action="store_true", help="Review a scoped workspace copy without granting edits or commands.")
     parser.add_argument("--cancel-file", type=Path, help="Create this initially absent file to cancel the running turn.")
     parser.add_argument("--report", type=Path, help="Write a JSON result to a new local file.")
     parser.add_argument("--resume", metavar="SESSION_ID", help="Send a follow-up to a completed ACP session.")
+    parser.add_argument("--recover", type=Path, help="Recover the session and workspace recorded in an earlier report.")
+    parser.add_argument("--usage", action="store_true", help="Show shared Antigravity quota groups without running a model.")
     parser.add_argument("--allow-command", action="append", default=[])
     parser.add_argument("--effort", choices=["medium"], default="medium")
     parser.add_argument("--timeout", type=int, default=1200)
     args = parser.parse_intermixed_args()
+    if args.usage:
+        if args.model or args.task or args.workspace or args.resume or args.recover or args.review or args.allow_command or args.report or args.cancel_file:
+            parser.error("--usage takes no task, model, or worker options")
+        try:
+            print(json.dumps(usage(), ensure_ascii=False, indent=2))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            parser.error(f"Unable to query Antigravity quota: {error}")
+        sys.exit(0)
+    if not args.model:
+        parser.error("Select one of the supported models")
+    if args.recover:
+        if not args.report or args.resume:
+            parser.error("--recover requires a new --report and cannot be combined with --resume")
+        try:
+            recover(args)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
     task = args.task if args.task is not None else sys.stdin.buffer.read().decode("utf-8-sig")
     if not task.strip() or args.timeout < 1:
         parser.error("Provide a nonempty task and positive timeout")
